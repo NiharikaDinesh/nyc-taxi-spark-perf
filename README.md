@@ -1,56 +1,283 @@
 # Distributed ML Pipeline Performance Study (Spark, NYC Taxi)
 
-Spark pipeline: raw NYC taxi trips -> clean -> zone joins -> features -> Linear Regression / GBT
-(target: trip duration in minutes). The deliverable is the **performance study**: we vary file
-format, partitioning, caching, join type, shuffle settings, cores and data size, and explain the
-results from Spark's query plans and metrics. RMSE only confirms the pipeline works.
+## What this project is (30-second version)
 
-## Setup (Ubuntu 24.04)
+We built a Spark ML pipeline on NYC taxi data: **raw trips -> clean -> join to zone table -> features -> train Linear
+Regression / GBT to predict trip duration (minutes)**. The model is not the point (RMSE only proves the pipeline works).
+The point is a **performance study**: we change one system choice at a time (file format, partitioning, shuffle
+settings, join type, caching, cores, data size, Spark vs pandas), measure it, and **explain why** using Spark's query
+plans and metrics. The "why" paragraph for each experiment is the main deliverable.
+
+Eight experiments, split across four people (details in section 8 and `config.yaml`):
+
+| # | Experiment | Owner |
+|---|---|---|
+| 1 | File formats: CSV / Parquet / snappy / zstd / gzip | P1 |
+| 2 | Partitioning by date (pruning) and where it hurts | P1 |
+| 3 | Broadcast vs sort-merge join, where broadcast stops paying off | P2 |
+| 4 | Shuffle partitions (sets the team default) | P2 - **DONE** |
+| 5 | Partition count: repartition vs coalesce (8/32/128/512) | P3 |
+| 6 | Caching: none / MEMORY_ONLY / MEMORY_AND_DISK | P3 |
+| 7 | Scaling: data size and 1/2/4 cores, speedup + efficiency | P4 |
+| 8 | Spark vs pandas: crossover size | P4 |
+
+---
+
+## 1. Where we are
+
+| Item | Owner | Status |
+|---|---|---|
+| Scaffold, config, stage contract, schema | all | done |
+| Ingest + clean + scale ladder | P1 | done; scales 1 and 3 months built. 6, 12, 24 still to build |
+| Zone joins | P2 | done |
+| Features + LR + GBT + RMSE | P3 | done; LR verified on scale 1 (RMSE ~6.96 min). GBT not yet run |
+| MLflow harness | P4 | done and verified |
+| pandas baseline | P4 | written + unit-tested on synthetic data; not yet run on real data |
+| **Exp 4 shuffle partitions** | P2 | **DONE. Shared default = 100** (see section 5) |
+| Exp 1, 2 | P1 | not written |
+| Exp 3 | P2 | not written |
+| Exp 5, 6 | P3 | not written (`ml.cache` hook already in `models.py`) |
+| Exp 7, 8 | P4 | not written |
+| Cross-review, report, slides, video | all | not started |
+
+**Next steps**
+1. Everyone: set up (section 2), pull the new `config.yaml` (`spark.shuffle_partitions: 100`), run the smoke test.
+2. Each owner writes their experiment as `experiments/expN_*.py`, modelled on `experiments/exp4_shuffle_partitions.py`
+   (shows how to use `run_benchmark`). Use `scripts/analyze_exp4.py` as a model for summarising results.
+3. **Rerun any measurement made with the old default of 200.**
+
+---
+
+## 2. Setup
+
+**Tested environment:** Ubuntu ARM64 VM in UTM, 4 vCPU, **11 GB RAM**, **Python 3.12**, **Java 17**, PySpark 3.5.
+
+Why these versions (we hit every one of these):
+* **Java 17 (or 21).** Java 23+ crashes Spark 3.5 (`getSubject is not supported`).
+* **Python 3.12.** On 3.14, PySpark 3.5 fails (`No module named 'distutils'`, pickling `RecursionError`).
+* The venv is a **uv** venv (no pip inside): use `uv pip install ...`, not `pip install ...`.
+* **>= 10 GB RAM for the VM.** With 7 GB the Linux OOM killer terminated Spark mid-experiment.
 
 ```bash
-sudo apt install -y openjdk-17-jre-headless python3-venv
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python scripts/download_data.py --months 1     # tiny start; drop the flag for all 12 months
-python scripts/build_data.py --scales 1        # cleaned 1-month sample -> data/ladder/scale_01m
-python -m src.pipeline --scale 1 --model lr    # end-to-end smoke test
-pytest -q                                      # unit tests (Spark ones skip if pyspark is missing)
+sudo apt install -y openjdk-17-jre-headless curl
+curl -LsSf https://astral.sh/uv/install.sh | sh && source $HOME/.local/bin/env
+
+cd nyc-taxi-spark-perf
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+uv pip install -r requirements.txt "setuptools<81"
+
+# every new terminal:
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64      # ...-amd64 on x86
+export PATH=$JAVA_HOME/bin:$PATH
+
+python -m pytest -q                            # expect 4 passed
+python scripts/download_data.py --months 1
+python scripts/build_data.py --scales 1
+python -m src.pipeline --scale 1 --model lr    # prints rmse + timings
 ```
 
-Browse runs: `mlflow ui --backend-store-uri sqlite:///mlflow.db`. Spark UI: http://localhost:4040 while a job runs.
+Keep the project on the VM's own disk (not a UTM shared folder). Put the two `export` lines in `~/.bashrc`.
 
-## Layout
+Browse runs: `mlflow ui --backend-store-uri sqlite:///mlflow.db`, open the **Model training** tab (not GenAI) ->
+Runs -> Columns -> add `median_s`, `shuffle_read_bytes`, `shuffle_partitions`. Open a run -> Artifacts ->
+`plan_formatted.txt` for the query plan. Spark UI while a job runs: http://localhost:4040.
+
+---
+
+## 3. Benchmark hygiene (important: bad conditions silently ruin results)
+
+* **Close the IDE (IntelliJ/PyCharm) inside the VM** and the MLflow UI before timed runs. The IDE used ~3 GB RAM and ~50% CPU
+  (indexing) and caused the OOM kill. Run from a plain terminal, or SSH into the VM from the Mac
+  (`sudo apt install openssh-server`, `ssh user@192.168.64.x`).
+* **Keep the Mac awake** during sweeps: in a Mac terminal run `caffeinate -dimsu` (plug in, lid open). A sleeping Mac freezes the VM
+  and leaves its clock hours behind.
+* One benchmark at a time per machine. Check `free -h` shows >= 5 GB available first.
+* AQE set explicitly; time with a noop write; 1 warm-up + 3 timed runs, report the median; log plan + metrics each run
+  (the harness does this); write a "why" paragraph per result.
+* Keep `spark.driver_memory` fixed (4g) across all runs. Record machine spec (the harness logs it).
+* A wrong VM clock does **not** change measured durations (monotonic timers) but makes log/MLflow timestamps wrong.
+  Fix after the run (section 7).
+* Report caveat: the VM's 4 vCPUs are not necessarily 4 physical cores.
+* The per-experiment CSV in `results/` is **overwritten** each run: copy it right after (`cp ... results/expN_scaleX.csv`).
+  Sweeps have **no resume**: if one dies, rerun it. `results/runs.jsonl` and `mlflow.db` keep every run.
+
+---
+
+## 4. Layout
 
 | Path | Owner | What |
 |---|---|---|
 | `config.yaml` | all | single shared config; override with `--set a.b=value` |
-| `src/schema.py` | all | column names/types contract, target, leaky columns |
+| `src/schema.py` | all | column contract, target, leaky columns |
+| `src/common.py` | all | config loader, `get_spark()` (AQE/shuffle/threshold set explicitly) |
 | `src/stages/ingest_clean.py` | P1 | read, clean, target, scale ladder |
-| `src/stages/joins.py` | P2 | pickup + dropoff zone joins (`join.strategy`) |
-| `src/stages/features.py`, `models.py` | P3 | time features, MLlib stages, LR + GBT, caching |
-| `src/harness.py` | P4 | MLflow wrapper: warm-up, timed runs, median, noop write, REST metrics |
+| `src/stages/joins.py` | P2 | zone joins (`join.strategy`: auto/broadcast/sortmerge) |
+| `src/stages/features.py`, `models.py` | P3 | features, MLlib stages, LR + GBT, caching |
+| `src/harness.py` | P4 | warm-up + timed runs, median, noop write, REST metrics, MLflow |
 | `src/pandas_baseline.py` | P4 | same logic in pandas + scikit-learn |
 | `src/pipeline.py` | all | end-to-end run (`--bench` wraps it in the harness) |
-| `experiments/exp4_shuffle_partitions.py` | P2 | **run first**: sets the shared shuffle default |
-| `scripts/` | P1 | download + build data |
+| `experiments/` | each | one script per experiment |
+| `scripts/` | P1 | `download_data.py`, `build_data.py`, `analyze_exp4.py`, `stage_stats.py` |
 
-## Contracts
-
+Contracts and decisions:
 * Stage functions: `stage(spark, df, cfg) -> df`.
 * Cleaned columns: `pickup_ts, pickup_date, pu_id, do_id, passenger_count, trip_distance, fare_amount, duration_min, split_bucket`.
-* **Leakage:** dropoff time is dropped in `clean()`; `fare_amount` is kept but never used as a feature (it is computed from the trip duration).
-* **Split:** `split_bucket` is a deterministic hash stored in the data (<80 train), so Spark and pandas use the identical split regardless of partitioning (`randomSplit` is not stable across partitionings).
-* **Ladder:** 1/3/6/12/24 months; months beyond the real ones are replicated with pickup time shifted by 364 days (keeps day-of-week); replicas keep the original `split_bucket`, so no train/test leakage.
+* **Leakage:** dropoff time dropped in `clean()`; `fare_amount` kept but never a feature (computed from duration).
+* **Split:** `split_bucket` is a deterministic hash stored in the data (<80 train), so Spark and pandas use the identical split
+  regardless of partitioning (`randomSplit` is not stable across partition counts).
+* **Ladder:** 1/3/6/12/24 months. Beyond 12 real months, months are replicated with pickup time shifted 364 days
+  (keeps day-of-week) and keep their original `split_bucket`.
+* **Timezone:** Spark session pinned to UTC; TLC timestamps are wall-clock, so hours stay correct. In tests build timestamps with
+  `spark.sql("SELECT TIMESTAMP'...'")`, not Python `datetime`.
 
-## Benchmark rules
+---
 
-One benchmark at a time per machine; AQE set explicitly; noop write for timing; 1 warm-up + 3 timed runs, report the median; log plan + metrics for every run (the harness does this); write a "why" paragraph per result. Rerun anything measured with the default 200 shuffle partitions after Exp 4.
+## 5. Exp 4 result: shuffle partitions (done)
 
-## Status
+Sweep: `spark.sql.shuffle.partitions` in {8,16,32,64,100,200,400} x {join (forced sort-merge), groupBy, window} x AQE {off,on},
+at 1 and 3 months (12 groups). Data: `results/exp4_scale1.csv`, `results/exp4_scale3.csv`.
+Each configuration: 1 warm-up + 3 timed runs, median reported.
 
-- [x] Scaffold, config, contracts, harness, ingest/clean/ladder, joins, features, LR+GBT, pandas baseline, Exp 4 runner
-- [ ] Exp 1 formats, Exp 2 partition pruning (P1)
-- [ ] Exp 3 broadcast vs sort-merge with synthetic dimension (P2)
-- [ ] Exp 5 repartition vs coalesce, Exp 6 caching (P3; `ml.cache` hook is already in `models.py`)
-- [ ] Exp 7 scaling, Exp 8 Spark vs pandas (P4; pandas side is in `pandas_baseline.py`)
-- [ ] Results, slides, video
+Mean slowdown vs the best setting in each group (`python3 scripts/analyze_exp4.py`):
+
+| p | mean slowdown | worst case |
+|---|---|---|
+| 8 | 1.40x | 2.21x |
+| 16 | 1.23x | 2.72x |
+| 32 | 1.39x | 2.97x |
+| 64 | 1.35x | 2.34x |
+| **100** | **1.11x** | **1.26x** |
+| 200 (Spark default) | 1.41x | 2.42x |
+| 400 | 1.62x | 2.89x |
+
+**Decision: `spark.shuffle_partitions: 100`** is the team default (best mean and best worst case; ~27% faster on average than 200;
+200 was the best setting in none of the 12 groups). Highlights: window, 3 months, AQE off: 9.45 s at 200 vs 7.60 s at 100;
+join, 3 months, AQE off: 6.30 s at 200 vs 3.24 s at 32.
+
+### Why (window query, 3 months, AQE off, p=200 vs p=100)
+
+*Plan.* The two physical plans are identical (`Scan parquet -> Exchange -> Sort -> Window`) except for
+`Exchange hashpartitioning(pu_id, 200)` vs `(pu_id, 100)`, and neither has an `AdaptiveSparkPlan` node (AQE was off). The partition
+count is the only variable.
+
+*Per-stage breakdown* (`python scripts/stage_stats.py 3`, single run):
+
+| | map stage | post-shuffle stage | task time in post-shuffle | shuffle size |
+|---|---|---|---|---|
+| p=200 | 2.17 s (5 tasks) | 6.46 s (200 tasks) | 24.4 s | 278.9 MB |
+| p=100 | 1.68 s (5 tasks) | 5.85 s (100 tasks) | 22.2 s | 281.3 MB |
+
+*Mechanism.* The shuffle moves the same data either way (279 vs 281 MB), so 200 is slower because of **overhead, not extra data**.
+The post-shuffle stage is bound by total work across the 4 cores (wall 6.46 s vs 24.4 s of task time / 4 = 6.1 s), not by a straggler
+(slowest task 1.5 s). At 200 partitions it runs twice as many tasks on the same data; half of them are nearly empty (median 0.02 s) but each
+still pays launch, deserialization and shuffle-fetch costs, adding ~2.3 s of task time (24.4 vs 22.2 s, ~23 ms per extra task). The map side is
+also slower (2.17 vs 1.68 s) because each of the 5 map tasks writes 200 shuffle partitions instead of 100: 1,000 shuffle blocks instead of 500.
+Because the stage is throughput-bound, the extra overhead appears directly in wall-clock time. Spill was 0 in every run, so memory pressure
+is not a factor.
+
+*Skew is present but is not the bottleneck.* Because the window is `partitionBy(pu_id)` (at most ~265 zones), task durations are very uneven
+(median 0.02 s, p95 0.7-1.1 s, max 1.5-1.8 s), but the slowest task is only about a quarter of the stage's wall time, and it is about the same at
+100 and 200. (An earlier hypothesis that 100 balances load better was **not supported** by the measurements.)
+
+*Too few partitions.* Fewer partitions are not better: 8 and 16 had worse worst cases (2.2x and 2.7x), e.g. window with AQE on: 13.4 s at p=8
+vs 8.3 s at p=16 on 3 months. AQE can merge small shuffle partitions but cannot split large ones. We have not yet measured the per-task
+mechanism at p=8 (try `for p in (8, 100, 200)` in `scripts/stage_stats.py`).
+
+*AQE.* With AQE on, differences shrink (join at 1 month: 2.42 s at p=16 vs 2.49 s at p=200) because AQE coalesces small shuffle partitions at
+runtime.
+
+*Limits.* Only 1 and 3 months were tested, so the best value may rise with more data (recheck at 12/24 months in Exp 7). The middle settings
+(8-64) are noisy and the groupBy runs last only 0.2-1 s, so differences there are within noise. The stage breakdown is a single run; the sweep
+medians (3 runs each) are the primary result. The conclusion we are confident in: 100 is the most consistent choice on this 4-core machine, and
+200 and 400 are worse.
+
+Commands (a full sweep takes ~15 min per scale on our VM):
+
+```bash
+nohup python -m experiments.exp4_shuffle_partitions --scales 3 > exp4_s3.log 2>&1 &
+pgrep -af exp4_shuffle                  # still running? (empty = finished or died)
+wc -l results/runs.jsonl                # +1 per finished configuration (stdout is buffered, log lags)
+tail -30 exp4_s3.log                    # ends with "Best shuffle_partitions per (query, scale, aqe)"
+cp results/exp4_shuffle_partitions.csv results/exp4_scale3.csv
+python3 scripts/analyze_exp4.py         # pick the value
+python scripts/stage_stats.py 3         # per-stage evidence (tasks, task time, shuffle bytes)
+```
+
+---
+
+## 6. How to write your experiment
+
+1. Copy `experiments/exp4_shuffle_partitions.py`. Build the query/DataFrame in a function; call
+   `run_benchmark(name, spark, cfg, build=lambda s: <df>, params={...})` for DataFrame queries (timed with a noop write), or
+   `action=lambda s: <callable>` for things like model training. Set AQE/shuffle conf explicitly per run.
+2. Pass identifying `params` (experiment, scale_months, the knob you vary): they become MLflow params and CSV columns.
+3. Write a summary CSV to `results/` and **copy it after each run**.
+4. Dry-run first with `--set harness.warmup_runs=0 --set harness.timed_runs=1`, then the real run.
+
+---
+
+## 7. Troubleshooting (all hit during setup/runs)
+
+| Symptom | Fix |
+|---|---|
+| `getSubject is not supported` | Java too new: install 17, export `JAVA_HOME` |
+| `java -version` still 25 after `export` | `hash -r; which java`; `sudo update-alternatives --config java` |
+| Works in terminal, not in the IDE | IDE ignores shell exports: set `JAVA_HOME` in its run configuration |
+| `No module named 'distutils'` | Python 3.12 venv + `uv pip install "setuptools<81"`; never `pip install distutils` |
+| `PicklingError ... RecursionError` | Python 3.14: rebuild venv with 3.12 |
+| `externally-managed-environment` | system pip was called: use `uv pip install ...` |
+| `No module named 'src'` in pytest | `python -m pytest -q` or create `pytest.ini` (`pythonpath = .`) |
+| Spark test: hour 15 instead of 10 | timezone: build test timestamps with `spark.sql`, not Python `datetime` |
+| Sweep died; log has no error | `sudo dmesg \| grep -i "out of memory"`: OOM killer. Close IDE, give VM >= 10 GB |
+| Sweep "stopped" after VM slept | Mac slept: use `caffeinate -dimsu`; rerun (no resume) |
+| Terminal shows prompt right after `nohup ... &` | normal, it runs in background: `pgrep -af <name>`, `jobs` |
+| `tail -f` shows nothing for a long time | Python buffers redirected stdout: use `wc -l results/runs.jsonl` |
+| VM clock hours behind | after the run: `sudo timedatectl set-ntp true; sudo systemctl restart systemd-timesyncd; timedatectl` |
+
+```bash
+# Java
+java -version; ls /usr/lib/jvm/; echo $JAVA_HOME
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64; export PATH=$JAVA_HOME/bin:$PATH; hash -r
+sudo apt install --reinstall openjdk-17-jre-headless
+
+# Python env
+python --version                                   # must be 3.12.x
+python -c "import pyspark.ml; print('pyspark ml ok')"
+uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install -r requirements.txt "setuptools<81"
+
+# Machine state before benchmarking
+nproc; free -h | head -2                           # 4 cores, >= 5 GB available
+ps aux --sort=-%mem | head -8                      # what is using memory?
+pgrep -af "mlflow|pyspark|spark" || echo clean
+pkill -f mlflow                                    # stop MLflow UI (do NOT pkill a running sweep)
+
+# Results
+wc -l results/runs.jsonl results/exp4_scale*.csv   # 43 lines per full sweep CSV
+column -s, -t results/exp4_scale3.csv | cut -c1-200
+```
+
+---
+
+## 8. Experiment spec reference
+
+* **Exp 1 (P1):** CSV (explicit schema, not inferSchema) vs Parquet vs snappy/zstd/gzip: size on disk, write time, full-scan time,
+  2-3 column query (runtime + bytes read); `explain()` to show column pruning/pushdown.
+* **Exp 2 (P1):** `partitionBy(date)` vs unpartitioned; queries: one day / week / month / all; partitions scanned, files + bytes read,
+  runtime; include a case where partitioning hurts (high-cardinality column -> many tiny files).
+* **Exp 3 (P2):** synthetic dimension table growing from thousands to hundreds of millions of rows (with payload columns): forced broadcast
+  vs `autoBroadcastJoinThreshold=-1` (sort-merge); runtime, shuffle bytes from Exchange nodes, memory pressure; compare to the 10 MB default
+  threshold; repeat once with AQE on.
+* **Exp 5 (P3):** 8/32/128/512 partitions, repartition vs coalesce (start from base 512; coalesce can only reduce); runtime, shuffle bytes,
+  task-time skew, output file count.
+* **Exp 6 (P3):** cache the feature DataFrame before training: none / MEMORY_ONLY / MEMORY_AND_DISK; training time, cache size, spill. GBT shows
+  the biggest effect.
+* **Exp 7 (P4):** data growth at fixed cores (ladder 1/3/6/12/24); cores local[1]/[2]/[4] at fixed size; speedup T1/Tn and efficiency;
+  explain drops with plans and Spark UI metrics; confirm 4 (v)CPUs; fixed memory.
+* **Exp 8 (P4):** same pipeline in Spark and pandas across the ladder; crossover size; where pandas runs out of memory; Spark with and
+  without startup time.
+* **Cross-review:** P1 reviews P2, P2 reviews P3, P3 reviews P4, P4 reviews P1 (fairness of the experiment).
+
+## 9. Remaining deliverables
+
+README results + test cases, slides (required template) with a pipeline + Spark UI demo, final video, cross-review, final report assembled by P1.
