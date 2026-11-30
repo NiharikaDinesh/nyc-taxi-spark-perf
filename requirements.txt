@@ -1,0 +1,8 @@
+pyspark>=3.5,<4      # needs Java 17 (sudo apt install openjdk-17-jre-headless on Ubuntu 24.04)
+mlflow>=2.14
+pandas>=2.2
+pyarrow>=15
+scikit-learn>=1.4
+pyyaml
+psutil
+pytest

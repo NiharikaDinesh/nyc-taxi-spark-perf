@@ -1,0 +1,59 @@
+26/11/29 20:18:46 WARN Utils: Your hostname, niharika-Apple-Virtualization-Generic-Platform resolves to a loopback address: 127.0.1.1; using 192.168.64.2 instead (on interface enp0s1)
+26/11/29 20:18:46 WARN Utils: Set SPARK_LOCAL_IP if you need to bind to another address
+Setting default log level to "WARN".
+To adjust logging level use sc.setLogLevel(newLevel). For SparkR, use setLogLevel(newLevel).
+26/11/29 20:18:46 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
+26/11/29 20:18:46 WARN SparkConf: Note that spark.local.dir will be overridden by the value set by the cluster manager (via SPARK_LOCAL_DIRS in mesos/standalone/kubernetes and LOCAL_DIRS in YARN).
+join     s=1   aqe=false p=8    median=1.58s
+join     s=1   aqe=false p=16   median=1.34s
+join     s=1   aqe=false p=32   median=1.82s
+join     s=1   aqe=false p=64   median=1.36s
+join     s=1   aqe=false p=100  median=1.66s
+join     s=1   aqe=false p=200  median=2.17s
+join     s=1   aqe=false p=400  median=2.76s
+groupby  s=1   aqe=false p=8    median=0.43s
+groupby  s=1   aqe=false p=16   median=0.29s
+groupby  s=1   aqe=false p=32   median=0.30s
+groupby  s=1   aqe=false p=64   median=0.25s
+groupby  s=1   aqe=false p=100  median=0.29s
+groupby  s=1   aqe=false p=200  median=0.35s
+groupby  s=1   aqe=false p=400  median=0.71s
+window   s=1   aqe=false p=8    median=5.35s
+window   s=1   aqe=false p=16   median=3.49s
+window   s=1   aqe=false p=32   median=3.56s
+window   s=1   aqe=false p=64   median=3.37s
+window   s=1   aqe=false p=100  median=3.07s
+window   s=1   aqe=false p=200  median=3.19s
+window   s=1   aqe=false p=400  median=4.13s
+join     s=1   aqe=true  p=8    median=2.53s
+join     s=1   aqe=true  p=16   median=2.42s
+join     s=1   aqe=true  p=32   median=2.96s
+join     s=1   aqe=true  p=64   median=3.60s
+join     s=1   aqe=true  p=100  median=2.84s
+join     s=1   aqe=true  p=200  median=2.49s
+join     s=1   aqe=true  p=400  median=4.04s
+groupby  s=1   aqe=true  p=8    median=0.41s
+groupby  s=1   aqe=true  p=16   median=0.18s
+groupby  s=1   aqe=true  p=32   median=0.41s
+groupby  s=1   aqe=true  p=64   median=0.43s
+groupby  s=1   aqe=true  p=100  median=0.21s
+groupby  s=1   aqe=true  p=200  median=0.44s
+groupby  s=1   aqe=true  p=400  median=0.28s
+window   s=1   aqe=true  p=8    median=3.93s
+window   s=1   aqe=true  p=16   median=3.52s
+window   s=1   aqe=true  p=32   median=3.84s
+window   s=1   aqe=true  p=64   median=3.49s
+window   s=1   aqe=true  p=100  median=3.53s
+window   s=1   aqe=true  p=200  median=4.30s
+window   s=1   aqe=true  p=400  median=4.14s
+
+Best shuffle_partitions per (query, scale, aqe):
+  ('groupby', 1, 'false'): p=64 0.25s  (200 -> 0.35s)
+  ('groupby', 1, 'true'): p=16 0.18s  (200 -> 0.44s)
+  ('join', 1, 'false'): p=16 1.34s  (200 -> 2.17s)
+  ('join', 1, 'true'): p=16 2.42s  (200 -> 2.49s)
+  ('window', 1, 'false'): p=100 3.07s  (200 -> 3.19s)
+  ('window', 1, 'true'): p=64 3.49s  (200 -> 4.30s)
+
+Results: /home/niharika/COMPSCI532/nyc-taxi-spark-perf/results/exp4_shuffle_partitions.csv
+Next: put the recommended value into config.yaml -> spark.shuffle_partitions

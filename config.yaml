@@ -1,0 +1,53 @@
+# Shared config: every stage and experiment reads this file.
+# Override any value from the CLI:  --set spark.master=local[2] --set spark.shuffle_partitions=32
+
+project:
+  seed: 42
+
+paths:                       # relative paths are resolved against the repo root
+  raw_dir: data/raw
+  zone_csv: data/raw/taxi_zone_lookup.csv
+  clean_dir: data/clean      # one cleaned parquet per month
+  ladder_dir: data/ladder    # scale_01m, scale_03m, ... (published to everyone)
+  results_dir: results
+
+data:
+  taxi_type: yellow
+  # real months to download/clean (24-month rung replicates these, shifted by 364 days)
+  months: ["2024-01", "2024-02", "2024-03", "2024-04", "2024-05", "2024-06",
+           "2024-07", "2024-08", "2024-09", "2024-10", "2024-11", "2024-12"]
+  scale_ladder: [1, 3, 6, 12, 24]
+
+clean:
+  max_duration_min: 180      # drop trips longer than 3 hours
+  max_distance_miles: 200    # drop absurd distances
+  min_pickup_date: "2024-01-01"
+  max_pickup_date: "2025-01-01"
+
+spark:
+  master: "local[4]"
+  driver_memory: "4g"        # keep fixed across all runs
+  shuffle_partitions: 100    # P2: replace with the recommended value after Exp 4
+  aqe: false                 # always set explicitly
+  auto_broadcast_threshold: 10485760   # 10 MB default
+  ui_port: 4040
+  local_dir: /tmp/spark-local
+
+join:
+  strategy: auto             # auto | broadcast | sortmerge
+
+ml:
+  label_col: duration_min
+  train_bucket_lt: 80        # split_bucket < 80 -> train, else test (deterministic)
+  use_zone_ohe: false        # add pickup/dropoff zone names as categorical features
+  cache: none                # none | MEMORY_ONLY | MEMORY_AND_DISK
+  lr: {max_iter: 50, reg_param: 0.0}
+  gbt: {max_iter: 20, max_depth: 5}
+
+mlflow:
+  tracking_uri: "sqlite:///mlflow.db"
+  experiment: nyc-taxi-spark-perf
+
+harness:
+  warmup_runs: 1
+  timed_runs: 3
