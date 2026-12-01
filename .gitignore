@@ -1,4 +1,5 @@
 .idea/
+data/
 mlflow.db
 __pycache__/
 *.pyc
