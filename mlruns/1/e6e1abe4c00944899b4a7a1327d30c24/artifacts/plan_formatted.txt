@@ -1,0 +1,42 @@
+== Physical Plan ==
+AdaptiveSparkPlan (6)
++- HashAggregate (5)
+   +- Exchange (4)
+      +- HashAggregate (3)
+         +- Project (2)
+            +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [3]: [pickup_ts#17067, pu_id#17069, duration_min#17074]
+Batched: true
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/ladder/scale_03m]
+ReadSchema: struct<pickup_ts:timestamp,pu_id:int,duration_min:double>
+
+(2) Project
+Output [3]: [pu_id#17069, duration_min#17074, hour(pickup_ts#17067, Some(UTC)) AS _groupingexpression#17104]
+Input [3]: [pickup_ts#17067, pu_id#17069, duration_min#17074]
+
+(3) HashAggregate
+Input [3]: [pu_id#17069, duration_min#17074, _groupingexpression#17104]
+Keys [2]: [pu_id#17069, _groupingexpression#17104]
+Functions [2]: [partial_count(1), partial_avg(duration_min#17074)]
+Aggregate Attributes [3]: [count#17105L, sum#17106, count#17107L]
+Results [5]: [pu_id#17069, _groupingexpression#17104, count#17108L, sum#17109, count#17110L]
+
+(4) Exchange
+Input [5]: [pu_id#17069, _groupingexpression#17104, count#17108L, sum#17109, count#17110L]
+Arguments: hashpartitioning(pu_id#17069, _groupingexpression#17104, 8), ENSURE_REQUIREMENTS, [plan_id=16187]
+
+(5) HashAggregate
+Input [5]: [pu_id#17069, _groupingexpression#17104, count#17108L, sum#17109, count#17110L]
+Keys [2]: [pu_id#17069, _groupingexpression#17104]
+Functions [2]: [count(1), avg(duration_min#17074)]
+Aggregate Attributes [2]: [count(1)#17095L, avg(duration_min#17074)#17097]
+Results [4]: [pu_id#17069, _groupingexpression#17104 AS hour#17085, count(1)#17095L AS n#17096L, avg(duration_min#17074)#17097 AS avg_dur#17098]
+
+(6) AdaptiveSparkPlan
+Output [4]: [pu_id#17069, hour#17085, n#17096L, avg_dur#17098]
+Arguments: isFinalPlan=false
+
+

@@ -1,0 +1,31 @@
+== Physical Plan ==
+AdaptiveSparkPlan (5)
++- Window (4)
+   +- Sort (3)
+      +- Exchange (2)
+         +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [9]: [pickup_ts#19074, pickup_date#19075, pu_id#19076, do_id#19077, passenger_count#19078, trip_distance#19079, fare_amount#19080, duration_min#19081, split_bucket#19082]
+Batched: true
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/ladder/scale_03m]
+ReadSchema: struct<pickup_ts:timestamp,pickup_date:date,pu_id:int,do_id:int,passenger_count:int,trip_distance:double,fare_amount:double,duration_min:double,split_bucket:int>
+
+(2) Exchange
+Input [9]: [pickup_ts#19074, pickup_date#19075, pu_id#19076, do_id#19077, passenger_count#19078, trip_distance#19079, fare_amount#19080, duration_min#19081, split_bucket#19082]
+Arguments: hashpartitioning(pu_id#19076, 16), ENSURE_REQUIREMENTS, [plan_id=17994]
+
+(3) Sort
+Input [9]: [pickup_ts#19074, pickup_date#19075, pu_id#19076, do_id#19077, passenger_count#19078, trip_distance#19079, fare_amount#19080, duration_min#19081, split_bucket#19082]
+Arguments: [pu_id#19076 ASC NULLS FIRST, pickup_ts#19074 ASC NULLS FIRST], false, 0
+
+(4) Window
+Input [9]: [pickup_ts#19074, pickup_date#19075, pu_id#19076, do_id#19077, passenger_count#19078, trip_distance#19079, fare_amount#19080, duration_min#19081, split_bucket#19082]
+Arguments: [avg(duration_min#19081) windowspecdefinition(pu_id#19076, pickup_ts#19074 ASC NULLS FIRST, specifiedwindowframe(RowFrame, -50, currentrow$())) AS rolling_avg_dur#19093], [pu_id#19076], [pickup_ts#19074 ASC NULLS FIRST]
+
+(5) AdaptiveSparkPlan
+Output [10]: [pickup_ts#19074, pickup_date#19075, pu_id#19076, do_id#19077, passenger_count#19078, trip_distance#19079, fare_amount#19080, duration_min#19081, split_bucket#19082, rolling_avg_dur#19093]
+Arguments: isFinalPlan=false
+
+

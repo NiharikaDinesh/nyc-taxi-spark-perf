@@ -1,0 +1,41 @@
+== Physical Plan ==
+* HashAggregate (6)
++- Exchange (5)
+   +- * HashAggregate (4)
+      +- * Project (3)
+         +- * ColumnarToRow (2)
+            +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [3]: [pickup_ts#4694, pu_id#4696, duration_min#4701]
+Batched: true
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/ladder/scale_01m]
+ReadSchema: struct<pickup_ts:timestamp,pu_id:int,duration_min:double>
+
+(2) ColumnarToRow [codegen id : 1]
+Input [3]: [pickup_ts#4694, pu_id#4696, duration_min#4701]
+
+(3) Project [codegen id : 1]
+Output [3]: [pu_id#4696, duration_min#4701, hour(pickup_ts#4694, Some(UTC)) AS _groupingexpression#4731]
+Input [3]: [pickup_ts#4694, pu_id#4696, duration_min#4701]
+
+(4) HashAggregate [codegen id : 1]
+Input [3]: [pu_id#4696, duration_min#4701, _groupingexpression#4731]
+Keys [2]: [pu_id#4696, _groupingexpression#4731]
+Functions [2]: [partial_count(1), partial_avg(duration_min#4701)]
+Aggregate Attributes [3]: [count#4732L, sum#4733, count#4734L]
+Results [5]: [pu_id#4696, _groupingexpression#4731, count#4735L, sum#4736, count#4737L]
+
+(5) Exchange
+Input [5]: [pu_id#4696, _groupingexpression#4731, count#4735L, sum#4736, count#4737L]
+Arguments: hashpartitioning(pu_id#4696, _groupingexpression#4731, 100), ENSURE_REQUIREMENTS, [plan_id=6195]
+
+(6) HashAggregate [codegen id : 2]
+Input [5]: [pu_id#4696, _groupingexpression#4731, count#4735L, sum#4736, count#4737L]
+Keys [2]: [pu_id#4696, _groupingexpression#4731]
+Functions [2]: [count(1), avg(duration_min#4701)]
+Aggregate Attributes [2]: [count(1)#4722L, avg(duration_min#4701)#4724]
+Results [4]: [pu_id#4696, _groupingexpression#4731 AS hour#4712, count(1)#4722L AS n#4723L, avg(duration_min#4701)#4724 AS avg_dur#4725]
+
+

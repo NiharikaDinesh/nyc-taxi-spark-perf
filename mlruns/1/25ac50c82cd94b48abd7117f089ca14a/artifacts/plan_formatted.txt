@@ -1,0 +1,96 @@
+== Physical Plan ==
+* Project (17)
++- * SortMergeJoin LeftOuter (16)
+   :- * Sort (13)
+   :  +- Exchange (12)
+   :     +- * Project (11)
+   :        +- * SortMergeJoin LeftOuter (10)
+   :           :- * Sort (4)
+   :           :  +- Exchange (3)
+   :           :     +- * ColumnarToRow (2)
+   :           :        +- Scan parquet  (1)
+   :           +- * Sort (9)
+   :              +- Exchange (8)
+   :                 +- * Project (7)
+   :                    +- * Filter (6)
+   :                       +- Scan csv  (5)
+   +- * Sort (15)
+      +- ReusedExchange (14)
+
+
+(1) Scan parquet 
+Output [3]: [pu_id#1062, do_id#1063, duration_min#1067]
+Batched: true
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/ladder/scale_01m]
+ReadSchema: struct<pu_id:int,do_id:int,duration_min:double>
+
+(2) ColumnarToRow [codegen id : 1]
+Input [3]: [pu_id#1062, do_id#1063, duration_min#1067]
+
+(3) Exchange
+Input [3]: [pu_id#1062, do_id#1063, duration_min#1067]
+Arguments: hashpartitioning(pu_id#1062, 32), ENSURE_REQUIREMENTS, [plan_id=1576]
+
+(4) Sort [codegen id : 2]
+Input [3]: [pu_id#1062, do_id#1063, duration_min#1067]
+Arguments: [pu_id#1062 ASC NULLS FIRST], false, 0
+
+(5) Scan csv 
+Output [2]: [LocationID#1078, Borough#1079]
+Batched: false
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/raw/taxi_zone_lookup.csv]
+PushedFilters: [IsNotNull(LocationID)]
+ReadSchema: struct<LocationID:int,Borough:string>
+
+(6) Filter [codegen id : 3]
+Input [2]: [LocationID#1078, Borough#1079]
+Condition : isnotnull(LocationID#1078)
+
+(7) Project [codegen id : 3]
+Output [2]: [LocationID#1078 AS pu_id#1086, Borough#1079 AS pu_borough#1087]
+Input [2]: [LocationID#1078, Borough#1079]
+
+(8) Exchange
+Input [2]: [pu_id#1086, pu_borough#1087]
+Arguments: hashpartitioning(pu_id#1086, 32), ENSURE_REQUIREMENTS, [plan_id=1585]
+
+(9) Sort [codegen id : 4]
+Input [2]: [pu_id#1086, pu_borough#1087]
+Arguments: [pu_id#1086 ASC NULLS FIRST], false, 0
+
+(10) SortMergeJoin [codegen id : 5]
+Left keys [1]: [pu_id#1062]
+Right keys [1]: [pu_id#1086]
+Join type: LeftOuter
+Join condition: None
+
+(11) Project [codegen id : 5]
+Output [3]: [do_id#1063, duration_min#1067, pu_borough#1087]
+Input [5]: [pu_id#1062, do_id#1063, duration_min#1067, pu_id#1086, pu_borough#1087]
+
+(12) Exchange
+Input [3]: [do_id#1063, duration_min#1067, pu_borough#1087]
+Arguments: hashpartitioning(do_id#1063, 32), ENSURE_REQUIREMENTS, [plan_id=1593]
+
+(13) Sort [codegen id : 6]
+Input [3]: [do_id#1063, duration_min#1067, pu_borough#1087]
+Arguments: [do_id#1063 ASC NULLS FIRST], false, 0
+
+(14) ReusedExchange [Reuses operator id: 8]
+Output [2]: [do_id#1093, do_borough#1094]
+
+(15) Sort [codegen id : 8]
+Input [2]: [do_id#1093, do_borough#1094]
+Arguments: [do_id#1093 ASC NULLS FIRST], false, 0
+
+(16) SortMergeJoin [codegen id : 9]
+Left keys [1]: [do_id#1063]
+Right keys [1]: [do_id#1093]
+Join type: LeftOuter
+Join condition: None
+
+(17) Project [codegen id : 9]
+Output [3]: [coalesce(pu_borough#1087, Unknown) AS pu_borough#1142, coalesce(do_borough#1094, Unknown) AS do_borough#1144, duration_min#1067]
+Input [5]: [do_id#1063, duration_min#1067, pu_borough#1087, do_id#1093, do_borough#1094]
+
+

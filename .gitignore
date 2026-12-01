@@ -1,6 +1,4 @@
-data/
-results/
-mlruns/
+.idea/
 mlflow.db
 __pycache__/
 *.pyc

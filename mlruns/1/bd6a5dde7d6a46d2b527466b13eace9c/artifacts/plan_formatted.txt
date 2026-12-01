@@ -1,0 +1,116 @@
+== Physical Plan ==
+AdaptiveSparkPlan (20)
++- Project (19)
+   +- SortMergeJoin LeftOuter (18)
+      :- Sort (12)
+      :  +- Exchange (11)
+      :     +- Project (10)
+      :        +- SortMergeJoin LeftOuter (9)
+      :           :- Sort (3)
+      :           :  +- Exchange (2)
+      :           :     +- Scan parquet  (1)
+      :           +- Sort (8)
+      :              +- Exchange (7)
+      :                 +- Project (6)
+      :                    +- Filter (5)
+      :                       +- Scan csv  (4)
+      +- Sort (17)
+         +- Exchange (16)
+            +- Project (15)
+               +- Filter (14)
+                  +- Scan csv  (13)
+
+
+(1) Scan parquet 
+Output [3]: [pu_id#14419, do_id#14420, duration_min#14424]
+Batched: true
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/ladder/scale_03m]
+ReadSchema: struct<pu_id:int,do_id:int,duration_min:double>
+
+(2) Exchange
+Input [3]: [pu_id#14419, do_id#14420, duration_min#14424]
+Arguments: hashpartitioning(pu_id#14419, 32), ENSURE_REQUIREMENTS, [plan_id=10456]
+
+(3) Sort
+Input [3]: [pu_id#14419, do_id#14420, duration_min#14424]
+Arguments: [pu_id#14419 ASC NULLS FIRST], false, 0
+
+(4) Scan csv 
+Output [2]: [LocationID#14435, Borough#14436]
+Batched: false
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/raw/taxi_zone_lookup.csv]
+PushedFilters: [IsNotNull(LocationID)]
+ReadSchema: struct<LocationID:int,Borough:string>
+
+(5) Filter
+Input [2]: [LocationID#14435, Borough#14436]
+Condition : isnotnull(LocationID#14435)
+
+(6) Project
+Output [2]: [LocationID#14435 AS pu_id#14443, Borough#14436 AS pu_borough#14444]
+Input [2]: [LocationID#14435, Borough#14436]
+
+(7) Exchange
+Input [2]: [pu_id#14443, pu_borough#14444]
+Arguments: hashpartitioning(pu_id#14443, 32), ENSURE_REQUIREMENTS, [plan_id=10457]
+
+(8) Sort
+Input [2]: [pu_id#14443, pu_borough#14444]
+Arguments: [pu_id#14443 ASC NULLS FIRST], false, 0
+
+(9) SortMergeJoin
+Left keys [1]: [pu_id#14419]
+Right keys [1]: [pu_id#14443]
+Join type: LeftOuter
+Join condition: None
+
+(10) Project
+Output [3]: [do_id#14420, duration_min#14424, pu_borough#14444]
+Input [5]: [pu_id#14419, do_id#14420, duration_min#14424, pu_id#14443, pu_borough#14444]
+
+(11) Exchange
+Input [3]: [do_id#14420, duration_min#14424, pu_borough#14444]
+Arguments: hashpartitioning(do_id#14420, 32), ENSURE_REQUIREMENTS, [plan_id=10464]
+
+(12) Sort
+Input [3]: [do_id#14420, duration_min#14424, pu_borough#14444]
+Arguments: [do_id#14420 ASC NULLS FIRST], false, 0
+
+(13) Scan csv 
+Output [2]: [LocationID#14468, Borough#14469]
+Batched: false
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/raw/taxi_zone_lookup.csv]
+PushedFilters: [IsNotNull(LocationID)]
+ReadSchema: struct<LocationID:int,Borough:string>
+
+(14) Filter
+Input [2]: [LocationID#14468, Borough#14469]
+Condition : isnotnull(LocationID#14468)
+
+(15) Project
+Output [2]: [LocationID#14468 AS do_id#14450, Borough#14469 AS do_borough#14451]
+Input [2]: [LocationID#14468, Borough#14469]
+
+(16) Exchange
+Input [2]: [do_id#14450, do_borough#14451]
+Arguments: hashpartitioning(do_id#14450, 32), ENSURE_REQUIREMENTS, [plan_id=10465]
+
+(17) Sort
+Input [2]: [do_id#14450, do_borough#14451]
+Arguments: [do_id#14450 ASC NULLS FIRST], false, 0
+
+(18) SortMergeJoin
+Left keys [1]: [do_id#14420]
+Right keys [1]: [do_id#14450]
+Join type: LeftOuter
+Join condition: None
+
+(19) Project
+Output [3]: [coalesce(pu_borough#14444, Unknown) AS pu_borough#14499, coalesce(do_borough#14451, Unknown) AS do_borough#14501, duration_min#14424]
+Input [5]: [do_id#14420, duration_min#14424, pu_borough#14444, do_id#14450, do_borough#14451]
+
+(20) AdaptiveSparkPlan
+Output [3]: [pu_borough#14499, do_borough#14501, duration_min#14424]
+Arguments: isFinalPlan=false
+
+
