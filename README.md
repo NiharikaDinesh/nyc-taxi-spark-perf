@@ -20,7 +20,7 @@ Eight experiments, split across four people (details in section 8 and `config.ya
 | 6 | Caching: none / MEMORY_ONLY / MEMORY_AND_DISK | P3 |
 | 7 | Scaling: data size and 1/2/4 cores, speedup + efficiency | P4 |
 | 8 | Spark vs pandas: crossover size | P4 |
-
+ 
 ---
 
 ## 1. Where we are
@@ -34,8 +34,9 @@ Eight experiments, split across four people (details in section 8 and `config.ya
 | MLflow harness | P4 | done and verified |
 | pandas baseline | P4 | written + unit-tested on synthetic data; not yet run on real data |
 | **Exp 4 shuffle partitions** | P2 | **DONE. Shared default = 100** (see section 5) |
-| Exp 1, 2 | P1 | not written |
-| Exp 3 | P2 | not written |
+| Exp 1 formats | P1 | not written |
+| **Exp 2 partition pruning** | P1 | **DONE at 3 months (section 5b); optional: rerun at 12 months** |
+| **Exp 3 broadcast vs sort-merge** | P2 | **DONE at scale 1 (section 5c)** |
 | Exp 5, 6 | P3 | not written (`ml.cache` hook already in `models.py`) |
 | Exp 7, 8 | P4 | not written |
 | Cross-review, report, slides, video | all | not started |
@@ -61,16 +62,16 @@ Why these versions (we hit every one of these):
 ```bash
 sudo apt install -y openjdk-17-jre-headless curl
 curl -LsSf https://astral.sh/uv/install.sh | sh && source $HOME/.local/bin/env
-
+ 
 cd nyc-taxi-spark-perf
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 uv pip install -r requirements.txt "setuptools<81"
-
+ 
 # every new terminal:
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64      # ...-amd64 on x86
 export PATH=$JAVA_HOME/bin:$PATH
-
+ 
 python -m pytest -q                            # expect 4 passed
 python scripts/download_data.py --months 1
 python scripts/build_data.py --scales 1
@@ -82,7 +83,7 @@ Keep the project on the VM's own disk (not a UTM shared folder). Put the two `ex
 Browse runs: `mlflow ui --backend-store-uri sqlite:///mlflow.db`, open the **Model training** tab (not GenAI) ->
 Runs -> Columns -> add `median_s`, `shuffle_read_bytes`, `shuffle_partitions`. Open a run -> Artifacts ->
 `plan_formatted.txt` for the query plan. Spark UI while a job runs: http://localhost:4040.
-
+ 
 ---
 
 ## 3. Benchmark hygiene (important: bad conditions silently ruin results)
@@ -118,6 +119,7 @@ Runs -> Columns -> add `median_s`, `shuffle_read_bytes`, `shuffle_partitions`. O
 | `src/pandas_baseline.py` | P4 | same logic in pandas + scikit-learn |
 | `src/pipeline.py` | all | end-to-end run (`--bench` wraps it in the harness) |
 | `experiments/` | each | one script per experiment |
+| `src/fsutil.py` | P1/P2 | filesystem and plan-text helpers for Exp 2 and Exp 3 (expected files/partitions, metric parsing; no Spark needed) |
 | `scripts/` | P1 | `download_data.py`, `build_data.py`, `analyze_exp4.py`, `stage_stats.py` |
 
 Contracts and decisions:
@@ -203,7 +205,140 @@ cp results/exp4_shuffle_partitions.csv results/exp4_scale3.csv
 python3 scripts/analyze_exp4.py         # pick the value
 python scripts/stage_stats.py 3         # per-stage evidence (tasks, task time, shuffle bytes)
 ```
+ 
+---
 
+## 5b. Exp 2: partition pruning (done, 3 months)
+
+**Question:** does `partitionBy(date)` let queries skip data, and when does partitioning hurt?
+
+Layouts (written from the same 3-month ladder data, 9.2M rows, Parquet + snappy):
+* `flat`: 8 files, rows spread across files (every file holds every date), so nothing can be skipped.
+* `flat_sorted`: 8 files, range-partitioned and sorted by date, so each file covers a narrow date range.
+* `date`: `partitionBy(pickup_date)`, one file per day (92 files).
+* `bad`: `partitionBy(pu_id, pickup_date)`, one file per (zone, day): 20,356 files of ~10 KB. The "partitioning hurts" case.
+
+Queries: one day / week / month / everything, each `groupBy(pu_id)` over 3 columns, filtered on `pickup_date`. Evidence per (layout, query):
+median runtime (1 warm-up + 3 timed runs), **bytes read** (Spark `inputBytes`), **files read** and **partitions read** (Spark scan metrics),
+the *expected* files/partitions counted from the filesystem (they matched in every `date` and `bad` row), and the plan's `PartitionFilters`.
+All layouts return identical results for every query (checked before timing). Files: `results/exp2_scale3.csv`, `results/exp2_layouts_scale3.csv`.
+
+### Results (run with all four layouts; median runtime, data read)
+
+| Query | flat | flat_sorted | date | bad |
+|---|---|---|---|---|
+| day | 0.31 s, 21.0 MB, 8 files | **0.18 s, 0.6 MB**, 8 files | 0.37 s, **0.3 MB, 1 file** | 2.52 s, 1.2 MB, 209 files |
+| week | 0.30 s, 21.0 MB | 0.27 s, 2.1 MB | 0.43 s, 2.2 MB, 7 files | 4.45 s, 9.3 MB, 1,540 files |
+| month | 0.30 s, 21.0 MB | 0.26 s, 7.9 MB | 0.43 s, 10.0 MB, 31 files | 5.27 s, 41.3 MB, 6,841 files |
+| all | 0.26 s, 23.8 MB | 0.27 s, 24.1 MB | 0.52 s, 31.0 MB, 92 files | 8.54 s, 126.3 MB, 20,356 files |
+
+Layout cost (write time, one run): `flat` 11.7 s, `date` 10.9 s, `bad` 97.1 s (20,356 files, 204.6 MB on disk vs 117.1 MB for `date`).
+
+**Takeaways.** (1) Partitioning and date-sorting both cut data read by ~35-70x for a one-day query. (2) Runtime did **not** improve proportionally:
+the whole dataset is ~150 MB and sits in the OS cache, so `flat` already takes ~0.3 s; `date` was no faster (0.37-0.52 s). Runtime differences under
+~2x are within run-to-run variation (`date`/all took 0.91 s in an earlier identical run and 0.52 s here), so rely on bytes read. (3) `bad` was
+6-25x slower than `flat` in both runs (day 2.3-2.5 s, full scan 7.6-8.5 s).
+
+### Why
+
+*Mechanism.* In the `flat` layout every file holds all dates (checked with pyarrow: one row group per file, `pickup_date` min/max = Jan 1 to Mar 31), so
+Parquet min/max statistics can never exclude a file or row group and every query reads every file. `partitionBy(date)` writes one directory per day;
+the scan's `PartitionFilters` restricts it to the matching directories, so the others are never listed or opened (1 file for a day, 7 for a week,
+exactly the filesystem counts). Sorting by date gives the same effect at row-group granularity: each file covers a narrow date range, Spark opens
+every footer (so "files read" stays 8) but Parquet skips the row groups whose date range cannot match, so only 0.6 MB of data is read for a day.
+The `bad` layout prunes correctly (209 files for a day) but pays two costs: Spark must discover and list ~20,000 directories even for a one-day query
+(~2.2 s fixed cost), and every file adds open and footer overhead (~0.26 ms per file by a rough fit of four points), which also inflates bytes read
+to 126 MB for a 24 MB column set.
+
+*Limits.* Runtimes come from a warm OS cache on a small dataset, so the I/O saved by skipping is understated; bytes/files/partitions read are the
+reliable evidence. Sorted files only help for the sort column and rely on Parquet statistics; partitioning is explicit, skips whole files without opening
+them, and supports day-level management; we did not test larger data, where footer reads for `flat_sorted` would grow with file count. Unexplained:
+filtered `flat` queries read 21.0 MB, about 12% less than the two columns needed for the unfiltered scan (23.8 MB); we did not resolve why.
+
+Commands (a full run takes ~5 minutes at 3 months; needs `python scripts/build_data.py --scales 3`; close the IDE and MLflow UI, keep the Mac awake):
+
+```bash
+python -m experiments.exp2_partition_pruning --scale 3 --set harness.warmup_runs=0 --set harness.timed_runs=1   # dry run
+python -m experiments.exp2_partition_pruning --scale 3 --layouts flat flat_sorted date bad                       # real run
+cp results/exp2_partition_pruning.csv results/exp2_scale3.csv; cp results/exp2_layouts.csv results/exp2_layouts_scale3.csv
+python - <<'EOF'      # per-file Parquet row groups, column sizes and min/max (why flat cannot skip)
+import glob, pyarrow.parquet as pq
+f = sorted(glob.glob("data/exp2/flat_s03/*.parquet"))[0]; m = pq.ParquetFile(f).metadata
+print("row groups:", m.num_row_groups, "rows:", m.num_rows); rg = m.row_group(0)
+for i in range(rg.num_columns):
+    c = rg.column(i); s = c.statistics
+    print(c.path_in_schema, c.total_compressed_size, (s.min, s.max) if s and s.has_min_max else None)
+EOF
+```
+
+Notes: writing `bad` creates ~20k small files (~100 s, ~200 MB; check `df -h`). Each run re-lists the directory, so listing cost counts, like a real job. The script
+overwrites `results/exp2_*.csv` on each run, so copy them after every run (a second full run is a useful variance check).
+ 
+---
+
+## 5c. Exp 3: broadcast vs sort-merge join (done, scale 1)
+
+**Question:** when does forcing a broadcast join stop paying off as the small side grows?
+
+Setup: the 1-month fact table (scale 1) joined to a synthetic dimension table of N rows with payload columns (name, a sha2 hash, a double, a code),
+N = 10k, 100k, 250k, 500k, 1M, 3M, 10M (0.85 MB to 839 MB on disk). The fact table's join key is `pmod(xxhash64(trip columns), N)`, so every fact row matches
+exactly one dimension row and the join output has the same size for every N. Three strategies: `broadcast` (hint), `sortmerge` (`autoBroadcastJoinThreshold=-1`),
+and `auto` (default 10 MB threshold). Each cell runs in its own Spark process (so an OOM is just a result), with 1 warm-up + 3 timed runs (median), once
+with AQE off and once with AQE on. Evidence per cell: median runtime, the join Spark actually used (read from the executed plan), broadcast size,
+shuffle bytes written, peak process memory. Files: `results/exp3_scale1.csv`, log `exp3_s1.log`.
+
+### Results (median runtime, join actually used; AQE off is the clean table)
+
+| dim rows | disk MB | broadcast | sortmerge | auto |
+|---|---|---|---|---|
+| 10,000 | 0.85 | **0.6 s** BHJ | 1.5 s SMJ | 0.6 s BHJ |
+| 100,000 | 8.41 | **0.7 s** BHJ | 1.5 s SMJ | 0.7 s BHJ |
+| 250,000 | 21.03 | **1.2 s** BHJ | 2.0 s SMJ | 2.0 s SMJ |
+| 500,000 | 42.06 | 2.0 s BHJ | **1.6 s** SMJ | 1.7 s SMJ |
+| 1,000,000 | 84.03 | 4.2 s BHJ | **2.1 s** SMJ | 2.0 s SMJ |
+| 3,000,000 | 252.06 | 7.8 s BHJ | **3.3 s** SMJ | 3.2 s SMJ |
+| 10,000,000 | 839.25 | **OOM** | 9.6 s SMJ | 8.8 s SMJ |
+
+Crossover (AQE off): forced broadcast is faster up to 250k rows and loses from 500k rows; at 10M rows it fails with an out-of-memory error.
+AQE on gave the same join choices and the same failure at 10M. Its table is noisier: `sortmerge` and `auto` run the identical plan from 250k rows up, yet differ
+by 2.5x at 3M rows (6.9 s vs 2.7 s), so the 1M-row crossover that table reports is not reliable. We use the AQE-off table as the evidence and did not
+investigate how AQE changes these joins.
+
+Other columns, as printed in `exp3_s1.log` (check them against the final log before quoting): the broadcast held in memory was 263.6 MB for the 84 MB table (1M rows)
+and 534.9 MB for the 252 MB table (3M rows), i.e. 2-3x the Parquet size; peak process memory for `broadcast` rose from ~1.0 GB (10k) to ~4.5 GB (3M), while
+`sortmerge` stayed at ~2 GB; `sortmerge` wrote 73 MB of shuffle at 10k rows, 164 MB at 1M and 336 MB at 3M, `broadcast` wrote none.
+
+### Why
+
+*Mechanism.* A sort-merge join shuffles both sides by the join key and sorts them, so its cost is mostly I/O on the fact table plus the dimension table, which is why
+it writes 73-336 MB of shuffle files. A broadcast join skips the shuffle entirely (0 MB written, no sort), which is why it is about twice as fast while the dimension is tiny.
+But Spark must first collect the dimension to the driver and build an in-memory hash table from it, and the cost of that work grows with the dimension: the in-memory
+table is 2-3x its Parquet size, building it takes memory and CPU before the join can start, and the fact scan cannot hide that cost. So broadcast time grows steeply
+with N (0.6 s to 7.8 s) while sort-merge, whose fact-side shuffle is constant, grows slowly (1.5 s to 3.3 s). The curves cross between 250k and 500k rows (21-42 MB on disk, roughly 50-100 MB in memory).
+At 10M rows the table is about 839 MB on disk and needs more memory than the driver has, so the forced broadcast fails, while sort-merge keeps working because
+it streams through bounded sort buffers and can spill to disk.
+
+*The default threshold.* With `autoBroadcastJoinThreshold` = 10 MB, `auto` chose BHJ at 100k rows (8.4 MB on disk) and SMJ from 250k rows (21 MB), exactly where the cutoff falls. It never picked
+a plan that failed, but on this machine it was slightly conservative: at 250k rows broadcast was still faster (1.2 s vs 2.0 s). Because the estimate uses on-disk size
+and the broadcast is 2-3x bigger in memory, a larger threshold is only safe if the dimension is known to be small.
+
+*Limits.* Local mode flatters sort-merge less than a cluster would: shuffle files go to local disk (no network), and one JVM holds the broadcast (no copy per executor),
+so on a real cluster the crossover would probably come at a smaller dimension size. The memory and mechanism statements come from the memory/shuffle columns and plan
+inspection, not from a breakdown of Spark's `BroadcastExchange` timings (collect / build / broadcast), which we did not record. Single machine, 4 vCPUs, one fact size (1 month).
+
+Commands (needs `python scripts/build_data.py --scales 1`; close the IDE, keep the Mac awake; **start the sweep once**, then check `pgrep -af exp3_broadcast` shows one parent and one worker):
+
+```bash
+python -m experiments.exp3_broadcast_vs_sortmerge --scale 1 --sizes 10000 1000000 --aqe false --set harness.warmup_runs=0 --set harness.timed_runs=1   # dry run
+nohup python -m experiments.exp3_broadcast_vs_sortmerge --scale 1 > exp3_s1.log 2>&1 &                                                              # full sweep
+grep -n -A12 "=== AQE" exp3_s1.log                       # both summary tables
+cp results/exp3_broadcast_vs_sortmerge.csv results/exp3_scale1.csv
+python -m pytest tests/test_exp3.py -q                   # needs Java 17; Spark tests skip without pyspark
+```
+
+Notes: the dimension tables are written once to `data/exp3/dim_N` and reused. An earlier sweep was ruined because two copies ran at the same time (timings 1.5-2x worse,
+interleaved log, overwritten CSV); the numbers above are from a single clean run. A failed cell makes the sweep skip larger sizes for that strategy (`--no-skip` overrides).
+ 
 ---
 
 ## 6. How to write your experiment
@@ -240,23 +375,23 @@ python scripts/stage_stats.py 3         # per-stage evidence (tasks, task time, 
 java -version; ls /usr/lib/jvm/; echo $JAVA_HOME
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64; export PATH=$JAVA_HOME/bin:$PATH; hash -r
 sudo apt install --reinstall openjdk-17-jre-headless
-
+ 
 # Python env
 python --version                                   # must be 3.12.x
 python -c "import pyspark.ml; print('pyspark ml ok')"
 uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install -r requirements.txt "setuptools<81"
-
+ 
 # Machine state before benchmarking
 nproc; free -h | head -2                           # 4 cores, >= 5 GB available
 ps aux --sort=-%mem | head -8                      # what is using memory?
 pgrep -af "mlflow|pyspark|spark" || echo clean
 pkill -f mlflow                                    # stop MLflow UI (do NOT pkill a running sweep)
-
+ 
 # Results
 wc -l results/runs.jsonl results/exp4_scale*.csv   # 43 lines per full sweep CSV
 column -s, -t results/exp4_scale3.csv | cut -c1-200
 ```
-
+ 
 ---
 
 ## 8. Experiment spec reference
@@ -281,3 +416,4 @@ column -s, -t results/exp4_scale3.csv | cut -c1-200
 ## 9. Remaining deliverables
 
 README results + test cases, slides (required template) with a pipeline + Spark UI demo, final video, cross-review, final report assembled by P1.
+ 
