@@ -34,7 +34,8 @@ Eight experiments, split across four people (details in section 8 and `config.ya
 | MLflow harness | P4 | done and verified |
 | pandas baseline | P4 | written + unit-tested on synthetic data; not yet run on real data |
 | **Exp 4 shuffle partitions** | P2 | **DONE. Shared default = 100** (see section 5) |
-| Exp 1, 2 | P1 | not written |
+| Exp 1 formats | P1 | not written |
+| **Exp 2 partition pruning** | P1 | **DONE at 3 months (section 5b); optional: rerun at 12 months** |
 | Exp 3 | P2 | not written |
 | Exp 5, 6 | P3 | not written (`ml.cache` hook already in `models.py`) |
 | Exp 7, 8 | P4 | not written |
@@ -118,6 +119,7 @@ Runs -> Columns -> add `median_s`, `shuffle_read_bytes`, `shuffle_partitions`. O
 | `src/pandas_baseline.py` | P4 | same logic in pandas + scikit-learn |
 | `src/pipeline.py` | all | end-to-end run (`--bench` wraps it in the harness) |
 | `experiments/` | each | one script per experiment |
+| `src/fsutil.py` | P1 | filesystem/plan helpers for Exp 2 (expected files/partitions, no Spark needed) |
 | `scripts/` | P1 | `download_data.py`, `build_data.py`, `analyze_exp4.py`, `stage_stats.py` |
 
 Contracts and decisions:
@@ -203,6 +205,74 @@ cp results/exp4_shuffle_partitions.csv results/exp4_scale3.csv
 python3 scripts/analyze_exp4.py         # pick the value
 python scripts/stage_stats.py 3         # per-stage evidence (tasks, task time, shuffle bytes)
 ```
+
+---
+
+## 5b. Exp 2: partition pruning (done, 3 months)
+
+**Question:** does `partitionBy(date)` let queries skip data, and when does partitioning hurt?
+
+Layouts (written from the same 3-month ladder data, 9.2M rows, Parquet + snappy):
+* `flat`: 8 files, rows spread across files (every file holds every date), so nothing can be skipped.
+* `flat_sorted`: 8 files, range-partitioned and sorted by date, so each file covers a narrow date range.
+* `date`: `partitionBy(pickup_date)`, one file per day (92 files).
+* `bad`: `partitionBy(pu_id, pickup_date)`, one file per (zone, day): 20,356 files of ~10 KB. The "partitioning hurts" case.
+
+Queries: one day / week / month / everything, each `groupBy(pu_id)` over 3 columns, filtered on `pickup_date`. Evidence per (layout, query):
+median runtime (1 warm-up + 3 timed runs), **bytes read** (Spark `inputBytes`), **files read** and **partitions read** (Spark scan metrics),
+the *expected* files/partitions counted from the filesystem (they matched in every `date` and `bad` row), and the plan's `PartitionFilters`.
+All layouts return identical results for every query (checked before timing). Files: `results/exp2_scale3.csv`, `results/exp2_layouts_scale3.csv`.
+
+### Results (run with all four layouts; median runtime, data read)
+
+| Query | flat | flat_sorted | date | bad |
+|---|---|---|---|---|
+| day | 0.31 s, 21.0 MB, 8 files | **0.18 s, 0.6 MB**, 8 files | 0.37 s, **0.3 MB, 1 file** | 2.52 s, 1.2 MB, 209 files |
+| week | 0.30 s, 21.0 MB | 0.27 s, 2.1 MB | 0.43 s, 2.2 MB, 7 files | 4.45 s, 9.3 MB, 1,540 files |
+| month | 0.30 s, 21.0 MB | 0.26 s, 7.9 MB | 0.43 s, 10.0 MB, 31 files | 5.27 s, 41.3 MB, 6,841 files |
+| all | 0.26 s, 23.8 MB | 0.27 s, 24.1 MB | 0.52 s, 31.0 MB, 92 files | 8.54 s, 126.3 MB, 20,356 files |
+
+Layout cost (write time, one run): `flat` 11.7 s, `date` 10.9 s, `bad` 97.1 s (20,356 files, 204.6 MB on disk vs 117.1 MB for `date`).
+
+**Takeaways.** (1) Partitioning and date-sorting both cut data read by ~35-70x for a one-day query. (2) Runtime did **not** improve proportionally:
+the whole dataset is ~150 MB and sits in the OS cache, so `flat` already takes ~0.3 s; `date` was no faster (0.37-0.52 s). Runtime differences under
+~2x are within run-to-run variation (`date`/all took 0.91 s in an earlier identical run and 0.52 s here), so rely on bytes read. (3) `bad` was
+6-25x slower than `flat` in both runs (day 2.3-2.5 s, full scan 7.6-8.5 s).
+
+### Why
+
+*Mechanism.* In the `flat` layout every file holds all dates (checked with pyarrow: one row group per file, `pickup_date` min/max = Jan 1 to Mar 31), so
+Parquet min/max statistics can never exclude a file or row group and every query reads every file. `partitionBy(date)` writes one directory per day;
+the scan's `PartitionFilters` restricts it to the matching directories, so the others are never listed or opened (1 file for a day, 7 for a week,
+exactly the filesystem counts). Sorting by date gives the same effect at row-group granularity: each file covers a narrow date range, Spark opens
+every footer (so "files read" stays 8) but Parquet skips the row groups whose date range cannot match, so only 0.6 MB of data is read for a day.
+The `bad` layout prunes correctly (209 files for a day) but pays two costs: Spark must discover and list ~20,000 directories even for a one-day query
+(~2.2 s fixed cost), and every file adds open and footer overhead (~0.26 ms per file by a rough fit of four points), which also inflates bytes read
+to 126 MB for a 24 MB column set.
+
+*Limits.* Runtimes come from a warm OS cache on a small dataset, so the I/O saved by skipping is understated; bytes/files/partitions read are the
+reliable evidence. Sorted files only help for the sort column and rely on Parquet statistics; partitioning is explicit, skips whole files without opening
+them, and supports day-level management; we did not test larger data, where footer reads for `flat_sorted` would grow with file count. Unexplained:
+filtered `flat` queries read 21.0 MB, about 12% less than the two columns needed for the unfiltered scan (23.8 MB); we did not resolve why.
+
+Commands (a full run takes ~5 minutes at 3 months; needs `python scripts/build_data.py --scales 3`; close the IDE and MLflow UI, keep the Mac awake):
+
+```bash
+python -m experiments.exp2_partition_pruning --scale 3 --set harness.warmup_runs=0 --set harness.timed_runs=1   # dry run
+python -m experiments.exp2_partition_pruning --scale 3 --layouts flat flat_sorted date bad                       # real run
+cp results/exp2_partition_pruning.csv results/exp2_scale3.csv; cp results/exp2_layouts.csv results/exp2_layouts_scale3.csv
+python - <<'EOF'      # per-file Parquet row groups, column sizes and min/max (why flat cannot skip)
+import glob, pyarrow.parquet as pq
+f = sorted(glob.glob("data/exp2/flat_s03/*.parquet"))[0]; m = pq.ParquetFile(f).metadata
+print("row groups:", m.num_row_groups, "rows:", m.num_rows); rg = m.row_group(0)
+for i in range(rg.num_columns):
+    c = rg.column(i); s = c.statistics
+    print(c.path_in_schema, c.total_compressed_size, (s.min, s.max) if s and s.has_min_max else None)
+EOF
+```
+
+Notes: writing `bad` creates ~20k small files (~100 s, ~200 MB; check `df -h`). Each run re-lists the directory, so listing cost counts, like a real job. The script
+overwrites `results/exp2_*.csv` on each run, so copy them after every run (a second full run is a useful variance check).
 
 ---
 

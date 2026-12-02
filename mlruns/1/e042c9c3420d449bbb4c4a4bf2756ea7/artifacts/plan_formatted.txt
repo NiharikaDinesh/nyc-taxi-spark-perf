@@ -1,0 +1,36 @@
+== Physical Plan ==
+* HashAggregate (5)
++- Exchange (4)
+   +- * HashAggregate (3)
+      +- * ColumnarToRow (2)
+         +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [2]: [pu_id#2142, duration_min#2147]
+Batched: true
+Location: InMemoryFileIndex [file:/home/niharika/COMPSCI532/nyc-taxi-spark-perf/data/exp2/flat_s03]
+ReadSchema: struct<pu_id:int,duration_min:double>
+
+(2) ColumnarToRow [codegen id : 1]
+Input [2]: [pu_id#2142, duration_min#2147]
+
+(3) HashAggregate [codegen id : 1]
+Input [2]: [pu_id#2142, duration_min#2147]
+Keys [1]: [pu_id#2142]
+Functions [2]: [partial_count(1), partial_avg(duration_min#2147)]
+Aggregate Attributes [3]: [count#2175L, sum#2176, count#2177L]
+Results [4]: [pu_id#2142, count#2178L, sum#2179, count#2180L]
+
+(4) Exchange
+Input [4]: [pu_id#2142, count#2178L, sum#2179, count#2180L]
+Arguments: hashpartitioning(pu_id#2142, 100), ENSURE_REQUIREMENTS, [plan_id=2319]
+
+(5) HashAggregate [codegen id : 2]
+Input [4]: [pu_id#2142, count#2178L, sum#2179, count#2180L]
+Keys [1]: [pu_id#2142]
+Functions [2]: [count(1), avg(duration_min#2147)]
+Aggregate Attributes [2]: [count(1)#2167L, avg(duration_min#2147)#2169]
+Results [3]: [pu_id#2142, count(1)#2167L AS n#2168L, avg(duration_min#2147)#2169 AS avg_dur#2170]
+
+
