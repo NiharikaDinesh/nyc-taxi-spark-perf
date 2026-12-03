@@ -157,6 +157,10 @@ Data: `results/exp3_broadcast_vs_sortmerge.csv`, log `exp3_s1.log`.
 ![Exp 3: join time vs dimension table size](docs/img/exp3_join_time.png)
 *Chart from `results/exp3_broadcast_vs_sortmerge.csv` (AQE off).*
 
+![MLflow query plan artifact (broadcast vs sort-merge)](docs/img/exp3_broadcastplan.png)
+
+![MLflow query plan artifact (broadcast vs sort-merge)](docs/img/exp3_sortmergeplan.png)
+
 Console output of the final sweep (`exp3_s1.log`), both AQE tables (BHJ = broadcast hash join, SMJ = sort-merge join, OOM = out of memory):
 
 ![Exp 3: terminal output with AQE off and AQE on tables](docs/img/exp3_terminal_aqe_tables.png)
@@ -199,6 +203,8 @@ Output of `scripts/analyze_exp4.py` and the best setting per group (200 = Spark 
 ![Exp 4: best partition count per group, 1 month](docs/img/exp4_terminal_best_per_group_1m.png)
 
 ![Exp 4: best partition count per group, 3 months](docs/img/exp4_terminal_best_per_group_3m.png)
+
+![MLflow runs table for Exp 4](docs/img/exp4_mlrun.png)
 
 **Decision: `spark.shuffle_partitions: 100`** in `config.yaml` (best mean and best worst case; ~27% faster on average than 200; 200 was the best setting in **none** of the 12 groups). Examples: window, 3 months, AQE off: 9.45 s at 200 vs 7.60 s at 100; join, 3 months, AQE off: 6.30 s at 200 vs 3.24 s at 32.
 
@@ -418,7 +424,7 @@ Spark UI while a job runs: http://localhost:4040. `results/runs.jsonl` holds one
 | `src/fsutil.py` | filesystem / plan-text helpers for Exp 2 and Exp 3 |
 | `experiments/exp1_*.py` ... `exp8_*.py` | one script per experiment |
 | `scripts/` | `download_data.py`, `build_data.py`, `analyze_exp4.py`, `analyze_exp7.py`, `analyze_exp8.py`, `stage_stats.py` |
-| `tests/` | unit tests (pandas baseline, Spark stages, `fsutil`, Exp 3 helpers) |
+| `tests/` | unit tests (pandas baseline, Spark stages, `fsutil`, Exp 1, 3, 5, 7, 8 helpers) |
 | `results/` | all result CSVs and plots; `backup_partial_s3/` = killed Exp 4 run (not used) |
 | `exp3_s1.log`, `exp4_s1.log`, `exp4_s3.log` | console logs of the final sweeps |
 
@@ -465,6 +471,8 @@ How we know the code works:
   * Spark stages: cleaning, joins and features produce the expected columns and values
   * `fsutil`: expected file and partition counts for Exp 2 match what is on disk
   * Exp 3 helpers: the synthetic dimension table and join key behave as designed
+  * Exp 7 and 8: core count from `spark.master`, the speedup/efficiency/busy-cores math, and Exp 8's out-of-memory handling and analysis (`tests/test_exp7_exp8.py`)
+
 * **Sanity checks:**
   * RMSE is identical across every setting within an experiment (e.g. 6.960143 at 1 month and 7.272809 at 3 months
     for every cache level and core count), so settings change speed, not the answer.
@@ -478,4 +486,4 @@ How we know the code works:
   sweeps was 1.5-2x slower, so it was discarded (kept as `results/exp3_scale1_contaminated.csv`) and rerun.
 
 ## 10. Use of AI
- 
+We used AI assistants (Claude) as a support tool during this project, mainly for understanding Spark concepts, debugging setup and code errors, checking helper code and unit tests, and reviewing the combined repository for gaps. All experiments were run by us on our own VMs, and every number in this README comes from our own result files and logs, not from the AI.
