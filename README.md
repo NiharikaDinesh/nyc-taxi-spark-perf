@@ -1,4 +1,4 @@
-# Distributed ML Pipeline Performance Study (Spark, NYC Taxi)
+# Evaluating a Distributed ML Pipeline on Apache Spark
 
 A Spark ML pipeline on NYC yellow-taxi data, used as a testbed for a **performance study**. The pipeline is:
 
