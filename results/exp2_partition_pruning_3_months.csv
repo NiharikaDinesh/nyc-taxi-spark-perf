@@ -1,0 +1,16 @@
+scale_months,layout,query,median_s,min_s,max_s,plan_s,files_read,files_total,partitions_read,partitions_total,size_files_read_bytes,input_bytes,dataset_bytes,partition_filters,pushed_filters
+3,flat,day,0.141,0.131,0.143,0.065,5.0,5,,0,125409689.6,1343956,125409689,,"IsNotNull(pickup_date), GreaterThanOrEqual(pickup_date,2024-01-15), LessThan(pickup_date,2024-01-16)"
+3,flat,week,0.148,0.138,0.152,0.118,5.0,5,,0,125409689.6,3256788,125409689,,"IsNotNull(pickup_date), GreaterThanOrEqual(pickup_date,2024-01-15), LessThan(pickup_date,2024-01-22)"
+3,flat,month,0.165,0.141,0.184,0.051,5.0,5,,0,125409689.6,10032708,125409689,,"IsNotNull(pickup_date), GreaterThanOrEqual(pickup_date,2024-01-01), LessThan(pickup_date,2024-02-01)"
+3,flat,all,0.251,0.216,0.264,0.046,5.0,5,,0,125409689.6,29790304,125409689,,
+3,flat,nonpart,0.194,0.179,0.257,0.073,5.0,5,,0,125409689.6,30151872,125409689,,"IsNotNull(trip_distance), GreaterThan(trip_distance,30.0)"
+3,flat_shuffled,day,0.189,0.149,0.191,0.06,5.0,5,,0,154350387.2,13539788,154329415,,"IsNotNull(pickup_date), GreaterThanOrEqual(pickup_date,2024-01-15), LessThan(pickup_date,2024-01-16)"
+3,flat_shuffled,week,0.234,0.181,0.294,0.041,5.0,5,,0,154350387.2,13539788,154329415,,"IsNotNull(pickup_date), GreaterThanOrEqual(pickup_date,2024-01-15), LessThan(pickup_date,2024-01-22)"
+3,flat_shuffled,month,0.171,0.17,0.217,0.059,5.0,5,,0,154350387.2,14879180,154329415,,"IsNotNull(pickup_date), GreaterThanOrEqual(pickup_date,2024-01-01), LessThan(pickup_date,2024-02-01)"
+3,flat_shuffled,all,0.216,0.182,0.234,0.027,5.0,5,,0,154350387.2,29790242,154329415,,
+3,flat_shuffled,nonpart,0.254,0.248,0.307,0.035,5.0,5,,0,154350387.2,30284368,154329415,,"IsNotNull(trip_distance), GreaterThan(trip_distance,30.0)"
+3,by_date,day,0.661,0.462,0.669,0.507,1.0,92,1.0,92,1039564.8,276062,122819706,"isnotnull(pickup_date#5198), (pickup_date#5198 >= 2024-01-15), (pickup_date#5198 < 2024-01-16)",
+3,by_date,week,0.533,0.53,0.682,0.419,7.0,92,7.0,92,8808038.4,2657464,122819706,"isnotnull(pickup_date#5594), (pickup_date#5594 >= 2024-01-15), (pickup_date#5594 < 2024-01-22)",
+3,by_date,month,0.686,0.58,0.939,0.431,31.0,92,31.0,92,38692454.4,11982644,122819706,"isnotnull(pickup_date#5990), (pickup_date#5990 >= 2024-01-01), (pickup_date#5990 < 2024-02-01)",
+3,by_date,all,0.653,0.579,0.879,0.372,92.0,92,92.0,92,122788249.6,37855161,122819706,,
+3,by_date,nonpart,0.666,0.602,0.708,0.398,92.0,92,92.0,92,122788249.6,44181438,122819706,,"IsNotNull(trip_distance), GreaterThan(trip_distance,30.0)"
