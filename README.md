@@ -80,6 +80,15 @@ python -m src.pipeline --scale 1 --model lr    # prints rmse + timings
 
 Keep the project on the VM's own disk (not a UTM shared folder). Put the two `export` lines in `~/.bashrc`.
 
+**Data for Exp 7 and Exp 8 (6 and 12 months).** The datasets are not in the repo (too big).
+The 1- and 3-month data is enough for most experiments; Exp 7 and Exp 8 also need the
+6- and 12-month data. To build it (~2 min):
+
+```bash
+python scripts/download_data.py               # downloads all 12 months of 2024 (skips files already there)
+python scripts/build_data.py --scales 6 12    # creates data/ladder/scale_06m (257 MB) and scale_12m (518 MB)
+```
+
 Browse runs: `mlflow ui --backend-store-uri sqlite:///mlflow.db`, open the **Model training** tab (not GenAI) ->
 Runs -> Columns -> add `median_s`, `shuffle_read_bytes`, `shuffle_partitions`. Open a run -> Artifacts ->
 `plan_formatted.txt` for the query plan. Spark UI while a job runs: http://localhost:4040.
