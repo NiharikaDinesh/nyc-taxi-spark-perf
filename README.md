@@ -16,7 +16,7 @@ All numbers: median of 3 timed runs after 1 warm-up, on 4-vCPU VMs (11 GB RAM fo
 
 | # | Experiment | Headline result |
 |---|---|---|
-| 1 | File formats | Parquet is 3.7-6.6x smaller than CSV and scans **11-14x** faster. zstd is the smallest; gzip is the slowest to write. |
+| 1 | File formats | Parquet is 3.7-6.6x smaller than CSV; Snappy Parquet full scans are **11-14x** faster than CSV at 1 and 3 months. Zstd is the smallest; gzip is the slowest Parquet codec to write. |
 | 2 | Partition pruning | `partitionBy(date)` cuts bytes read for a one-day query ~**5x** at 3 months vs `flat` (0.28 MB vs 1.3 MB) and ~**50x** vs `flat_shuffled`. It did **not** make queries faster at this size, and `partitionBy(date, zone)` (6,844 files at 1 month) was ~**100x slower** (27.5 s vs 0.28 s). |
 | 3 | Broadcast vs sort-merge | Forced broadcast wins up to 250k dimension rows (21 MB on disk), loses from 500k rows, and **runs out of memory at 10M rows** (839 MB). Spark's default 10 MB threshold picked a safe plan every time. |
 | 4 | Shuffle partitions | **`spark.sql.shuffle.partitions = 100`** was the most consistent setting (mean 1.11x off best vs 1.41x for Spark's default of 200). It is now the project default. |
