@@ -129,6 +129,9 @@ the plan's `PartitionFilters` vs `PushedFilters`. Data: `results/exp2_partition_
 | day | 0.28 s, 1 file | **27.5 s**, 209 files |
 | all | 0.24 s, 32 files | **31.1 s**, 6,844 files, 54.8 MB read vs 12.0 MB |
 
+![Exp 2 result 1](docs/img/exp2_1.jpeg)
+![Exp 2 result 2](docs/img/exp2_2.jpeg)
+
 **Takeaways and why.**
 * **Pruning works as designed.** For `by_date`, `PartitionFilters` restricts the scan to the matching folders: files read were exactly 1 / 7 / 31 for day / week / month, so unneeded folders are never opened.
 * **Row order matters as much as partitioning.** `flat` already reads only 1.3 MB for a day because the data is roughly in time order, so each Parquet row group covers a narrow date range and min/max statistics (`PushedFilters`) let Spark skip row groups. In `flat_shuffled` every row group spans all dates, nothing can be skipped, and a day query reads ~10x more (13.5 MB).
@@ -263,6 +266,8 @@ Data: [exp5_repartition_coalesce.csv](results/exp5_repartition_coalesce.csv).
 | lr_sweep (5 fits) | 52.2 s (52.2) | 19.3 s (13.5) | 19.4 s (13.6) | 19.1 s (13.2) |
 
 **3 months** (LR workloads only): `lr` 20.6 s -> 16.2 s (cached, any level); `lr_sweep` 109.6 s -> 51.1 s (MEMORY_ONLY) / 49.3 s (MEMORY_AND_DISK) / **41.3 s** (DISK_ONLY).
+
+![Exp 6 results](docs/img/exp6.jpeg)
 
 **Takeaways and why.**
 * **Caching helps when the data is reused.** Without a cache every pass re-runs the whole lineage (read Parquet -> zone join -> time features -> one-hot -> assemble). Cached LR training dropped from 5 stages to 2 and from 14.3 s to ~2.7 s at 1 month; the 5-fit sweep shows the biggest total gain (2.7x at 1 month, 2.1-2.7x at 3 months), since the cost of building the cache is paid once and amortized.
