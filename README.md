@@ -71,9 +71,9 @@ All numbers: median of 3 timed runs after 1 warm-up, on 4-vCPU VMs (11 GB RAM fo
 
 **Question:** how do format and compression affect size on disk, write time, and read time?
 **Setup:** 1 and 3 months, written in 5 formats (CSV with explicit schema, Parquet uncompressed/snappy/zstd/gzip). Operations:
-`write`, `full_scan`, and `narrow_filter` (`pickup_date >= 2024-01-15`, 3 columns). Data: `results/exp1_file_formats.csv`.
+`write`, `full_scan`, and `narrow_filter` (`pickup_date >= 2024-01-15`; three selected columns). Data: `results/exp1_file_formats.csv`.
 
-3 months (1 month has the same ordering):
+3-month results (1-month results are in the CSV; file-size ordering is the same):
 
 | format | size on disk | vs CSV | write | full scan | narrow filter | bytes read (narrow) |
 |---|---|---|---|---|---|---|
@@ -83,11 +83,13 @@ All numbers: median of 3 timed runs after 1 warm-up, on 4-vCPU VMs (11 GB RAM fo
 | parquet, zstd | **102 MB** | **6.6x** | 3.23 s | 0.69 s | 0.48 s | 60 MB |
 | parquet, gzip | 105 MB | 6.4x | 4.71 s | 0.93 s | 0.53 s | 62 MB |
 
+![Exp 1 file-format results](docs/img/exp1_file_formats.jpeg)
+
 **Takeaways.**
-* CSV is 14x slower to scan and 22x slower on the narrow query at 3 months (11x / 17x at 1 month), and **reads the whole file even for a 3-column query** (669 MB).
-  Parquet reads only the needed columns and row groups (e.g. 60-75 MB), and the bytes-read column shows this directly.
-* Compression trades CPU for size: zstd gives the smallest files at nearly snappy's write cost; gzip compresses about as well as zstd but writes ~45% slower than zstd at 3 months (4.71 s vs 3.23 s).
-* Scan-time differences among the Parquet codecs are small (0.64-0.93 s at 3 months, 0.23-0.30 s at 1 month); with the data in the OS cache, decompression CPU is a minor cost and we would not read much into the ordering.
+* Compared with Snappy Parquet, CSV is 14x slower to full-scan and 22x slower on the narrow query at 3 months (11x / 17x at 1 month), and **reads the whole file even when the query selects 3 columns and filters on `pickup_date`** (669 MB).
+  Parquet reads only the columns needed for the output and filter (e.g. 60-75 MB); the bytes-read column shows the reduction.
+* Compression reduces file size but can increase write time: zstd gives the smallest files at nearly Snappy's write cost; gzip compresses about as well as zstd but writes ~45% slower than zstd at 3 months (4.71 s vs 3.23 s).
+* Scan-time differences among the Parquet codecs are small (0.64-0.93 s at 3 months, 0.23-0.30 s at 1 month). The runs used warm-cache data and did not separately measure CPU utilization, so we would not read much into the ordering.
 
 **Limits:** two sizes only; warm cache; the mechanism (column pruning + row-group statistics) is inferred from bytes-read, not from a per-format plan comparison.
  
@@ -223,19 +225,21 @@ Output of `scripts/analyze_exp4.py` and the best setting per group (200 = Spark 
 **Question:** what does changing the partition count cost, and how do `repartition` (full shuffle) and `coalesce` (narrow, can only reduce) compare?
 **Setup:** 3 months, starting from a cached 512-partition input (so both methods start from identical data); target 8 / 32 / 128 / 512 partitions; AQE off; timed with a noop write. Separate untimed runs collect task-time skew (Spark REST API) and write real Parquet to count output files. Data: `results/exp5_repartition_coalesce.csv`.
 
-| partitions | repartition | coalesce | repartition shuffle | task p50 (rep / coal) | skew p95/p50 (rep / coal) | output files, size (rep) |
+| partitions | repartition | coalesce | repartition shuffle write | worst-stage task p50 (rep / coal) | worst-stage skew p95/p50 (rep / coal) | output files, size (rep) |
 |---|---|---|---|---|---|---|
 | 8 | 3.21 s | **0.50 s** | 327 MB | 17 ms / 160 ms | 1.76 / 1.02 | 8, 161 MB |
 | 32 | 3.39 s | **0.48 s** | 335 MB | 18 ms / 51 ms | 1.72 / 1.39 | 32, 164 MB |
 | 128 | 4.39 s | **0.53 s** | 365 MB | 26 ms / 13 ms | 1.60 / 1.70 | 128, 179 MB |
 | 512 | 6.41 s | 0.72 s | 432 MB | 26 ms / 4 ms | 2.08 / 1.75 | 512, 186 MB |
 
+![Exp 5 repartition vs. coalesce results](docs/img/exp5_repartition_coalesce.jpeg)
+
 **Takeaways and why.**
-* `coalesce` is 6.4x (8 partitions) to 8.9x (512) faster in this setup: it merges existing partitions without moving data (0 bytes shuffled), whereas `repartition` shuffles 327-432 MB and runs a second stage of tasks (1,024 tasks at 512 vs 512 for coalesce).
+* `coalesce` is 6.4x (8 partitions) to 8.9x (512) faster in this setup: it avoids a shuffle and, when reducing the count, combines adjacent partitions without redistributing records (0 bytes shuffled). `repartition` writes 327-432 MB of shuffle data and runs a second stage of tasks (1,024 tasks at 512 vs 512 for coalesce).
 * `repartition` cost rises with the target count (3.2 s -> 6.4 s), and shuffle bytes rise too (327 -> 432 MB), consistent with more, smaller shuffle blocks.
-* With coalesce, per-task time falls as partitions increase (160 ms -> 4 ms) while total time rises slightly (0.50 -> 0.72 s): very small tasks are dominated by scheduling overhead.
-* Output files equal the partition count; more files compress slightly worse (161 MB at 8 files vs 186 MB at 512 for repartition). Task-time skew stayed low everywhere (p95/p50 <= 2.1).
-* Use `coalesce` to reduce partitions cheaply (e.g. before writing); use `repartition` when you need to increase partitions, rebalance, or partition by a column. Skew was not an issue here because the 512-partition base was already evenly balanced; `coalesce` can produce uneven partitions when the source is not.
+* With coalesce, per-task time falls as partitions increase (160 ms -> 4 ms) while total time rises slightly (0.50 -> 0.72 s), consistent with scheduling overhead contributing more as tasks get smaller.
+* Output files equal the partition count; the repartition output at 512 files was about 16% larger than at 8 files (186 MB vs 161 MB). Task-time skew stayed low everywhere (p95/p50 <= 2.1).
+* Use `coalesce` to reduce partitions cheaply (e.g. before writing); use `repartition` when you need to increase partitions, rebalance, or partition by a column. Skew was low in the measured task metrics; `coalesce` can produce uneven partitions when the source is not evenly distributed.
 
 **Limits:** one data size; measured from a cached input with a noop write, so the cost of reading and computing the input is excluded; `coalesce(512)` of a 512-partition input is a no-op (its 0.72 s is the baseline cost of scanning the cached data).
  
