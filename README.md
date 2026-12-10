@@ -71,7 +71,9 @@ All numbers: median of 3 timed runs after 1 warm-up, on 4-vCPU VMs (11 GB RAM fo
 
 **Question:** how do format and compression affect size on disk, write time, and read time?
 **Setup:** 1 and 3 months, written in 5 formats (CSV with explicit schema, Parquet uncompressed/snappy/zstd/gzip). Operations:
-`write`, `full_scan`, and `narrow_filter` (`pickup_date >= 2024-01-15`; three selected columns). Data: `results/exp1_file_formats.csv`.
+`write`, `full_scan`, and `narrow_filter` (`pickup_date >= 2024-01-15`; three selected columns). 
+
+Data: [exp1_file_formats.csv](results/exp1_file_formats.csv).
 
 3-month results (1-month results are in the CSV; file-size ordering is the same):
 
@@ -223,7 +225,9 @@ Output of `scripts/analyze_exp4.py` and the best setting per group (200 = Spark 
 ### Exp 5. Partition count: repartition vs coalesce
 
 **Question:** what does changing the partition count cost, and how do `repartition` (full shuffle) and `coalesce` (narrow, can only reduce) compare?
-**Setup:** 3 months, starting from a cached 512-partition input (so both methods start from identical data); target 8 / 32 / 128 / 512 partitions; AQE off; timed with a noop write. Separate untimed runs collect task-time skew (Spark REST API) and write real Parquet to count output files. Data: `results/exp5_repartition_coalesce.csv`.
+**Setup:** 3 months, starting from a cached 512-partition input (so both methods start from identical data); target 8 / 32 / 128 / 512 partitions; AQE off; timed with a noop write. Separate untimed runs collect task-time skew (Spark REST API) and write real Parquet to count output files. 
+
+Data: [exp5_repartition_coalesce.csv](results/exp5_repartition_coalesce.csv).
 
 | partitions | repartition | coalesce | repartition shuffle write | worst-stage task p50 (rep / coal) | worst-stage skew p95/p50 (rep / coal) | output files, size (rep) |
 |---|---|---|---|---|---|---|
